@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -26,9 +27,11 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -40,6 +43,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONTokener
 
 class MainActivity : Activity() {
 
@@ -55,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var indirmeListesi: View
     private lateinit var indirmeSatirlari: LinearLayout
     private lateinit var indirme: IndirmeYoneticisi
+    private lateinit var btnMedya: TextView
 
     private val sekmeler = mutableListOf<Tab>()
     private var aktif = 0
@@ -116,6 +122,8 @@ class MainActivity : Activity() {
         indirmeListesi = findViewById(R.id.indirmeListesi)
         indirmeSatirlari = findViewById(R.id.indirmeSatirlari)
         indirme = IndirmeYoneticisi(this)
+
+        medyaDugmesiniOlustur()
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -186,7 +194,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(indirmeYenileyici)
+        handler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(bitisAlici)
         } catch (e: Exception) {
@@ -199,6 +207,143 @@ class MainActivity : Activity() {
     }
 
     private fun aktifSekme(): Tab = sekmeler[aktif]
+
+    // ---------- MEDYA ALGILAMA ----------
+
+    private fun medyaDugmesiniOlustur() {
+        btnMedya = TextView(this)
+        btnMedya.gravity = Gravity.CENTER
+        btnMedya.setTextColor(0xFFFFFFFF.toInt())
+        btnMedya.textSize = 15f
+        btnMedya.setTypeface(null, Typeface.BOLD)
+        btnMedya.setPadding(dp(16), 0, dp(16), 0)
+        btnMedya.elevation = dp(6).toFloat()
+
+        val bg = GradientDrawable()
+        bg.setColor(0xFF1E88E5.toInt())
+        bg.cornerRadius = dp(22).toFloat()
+        btnMedya.background = bg
+        btnMedya.visibility = View.GONE
+
+        val kap = webKapsayici.parent as FrameLayout
+        val lp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            dp(44),
+            Gravity.BOTTOM or Gravity.END
+        )
+        lp.setMargins(dp(16), dp(16), dp(16), dp(16))
+        kap.addView(btnMedya, kap.indexOfChild(webKapsayici) + 1, lp)
+
+        btnMedya.setOnClickListener { medyaListesiniGoster() }
+    }
+
+    private fun medyaDugmesiniGuncelle() {
+        val t = aktifSekme()
+        if (t.anaSayfada) {
+            btnMedya.visibility = View.GONE
+        } else {
+            btnMedya.visibility = View.VISIBLE
+            btnMedya.text =
+                if (t.medyalar.isEmpty()) "⬇ Medya" else "⬇ Medya (${t.medyalar.size})"
+        }
+    }
+
+    private fun medyaTuru(url: String): String? {
+        val temiz = url.substringBefore('#').substringBefore('?').lowercase()
+        val videolar = listOf(".mp4", ".webm", ".mkv", ".3gp", ".mov", ".m4v")
+        val sesler = listOf(".mp3", ".m4a", ".aac", ".ogg", ".oga", ".wav", ".opus", ".flac")
+        for (u in videolar) if (temiz.endsWith(u)) return "Video"
+        for (u in sesler) if (temiz.endsWith(u)) return "Müzik"
+        return null
+    }
+
+    private fun medyaEkle(tab: Tab, url: String, tur: String) {
+        if (!url.startsWith("http")) return
+        for (m in tab.medyalar) if (m.url == url) return
+        if (tab.medyalar.size >= 30) tab.medyalar.removeAt(0)
+        tab.medyalar.add(MedyaBilgi(url, tur))
+        if (sekmeler.isNotEmpty() && tab === aktifSekme()) medyaDugmesiniGuncelle()
+    }
+
+    private fun sayfayiTara(tab: Tab, sonra: (() -> Unit)?) {
+        val js = "(function(){var r=[];" +
+                "document.querySelectorAll('video,audio,source').forEach(function(e){" +
+                "var s=e.currentSrc||e.src;" +
+                "if(s&&s.indexOf('http')===0){" +
+                "var t=(e.tagName=='SOURCE'&&e.parentNode?e.parentNode.tagName:e.tagName).toLowerCase();" +
+                "r.push({u:s,t:t});}});" +
+                "return JSON.stringify(r);})()"
+
+        tab.web.evaluateJavascript(js) { sonuc ->
+            try {
+                val ham = JSONTokener(sonuc).nextValue()
+                if (ham is String) {
+                    val dizi = JSONArray(ham)
+                    for (i in 0 until dizi.length()) {
+                        val o = dizi.getJSONObject(i)
+                        val u = o.getString("u")
+                        val tur = if (o.getString("t") == "audio") "Müzik" else "Video"
+                        medyaEkle(tab, u, tur)
+                    }
+                }
+            } catch (e: Exception) {
+            }
+            sonra?.invoke()
+        }
+    }
+
+    private fun mimeTahmin(m: MedyaBilgi): String {
+        val temiz = m.url.substringBefore('#').substringBefore('?')
+        val uzanti = temiz.substringAfterLast('.', "").lowercase()
+        var mime: String? = null
+        if (uzanti.isNotEmpty() && uzanti.length <= 5) {
+            mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(uzanti)
+        }
+        if (mime != null) return mime
+        return if (m.tur == "Müzik") "audio/mpeg" else "video/mp4"
+    }
+
+    private fun medyaListesiniGoster() {
+        val t = aktifSekme()
+        if (t.anaSayfada) return
+
+        sayfayiTara(t) {
+            if (t.medyalar.isEmpty()) {
+                AlertDialog.Builder(this)
+                    .setTitle("Medya bulunamadı")
+                    .setMessage(
+                        "Bu sayfada doğrudan indirilebilir video veya müzik dosyası görünmüyor.\n\n" +
+                                "Videoyu oynatıp tekrar dene. Akış (YouTube gibi) veya korumalı videolar desteklenmez."
+                    )
+                    .setPositiveButton("Tamam", null)
+                    .show()
+            } else {
+                val liste = t.medyalar.reversed()
+                val etiketler = Array(liste.size) { i ->
+                    val m = liste[i]
+                    val ad = URLUtil.guessFileName(m.url, null, mimeTahmin(m))
+                    val host = Uri.parse(m.url).host ?: ""
+                    (if (m.tur == "Müzik") "🎵 " else "🎬 ") + ad + "\n" + host
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("İndirilebilir medya")
+                    .setItems(etiketler) { _, i ->
+                        val m = liste[i]
+                        indirmeSor(
+                            m.url,
+                            t.web.settings.userAgentString,
+                            null,
+                            mimeTahmin(m),
+                            t.url
+                        )
+                    }
+                    .setNegativeButton("Kapat", null)
+                    .show()
+            }
+        }
+    }
+
+    // ---------- SEKMELER ----------
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun yeniSekme(gizli: Boolean) {
@@ -233,12 +378,28 @@ class MainActivity : Activity() {
                 return sema != "http" && sema != "https"
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                if (request.method == "GET") {
+                    val u = request.url.toString()
+                    val tur = medyaTuru(u)
+                    if (tur != null) {
+                        runOnUiThread { medyaEkle(tab, u, tur) }
+                    }
+                }
+                return null
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 tab.url = url
+                tab.medyalar.clear()
                 if (tab === aktifSekme()) {
                     adres.setText(url)
                     ilerleme.progress = 0
                     ilerleme.visibility = View.VISIBLE
+                    medyaDugmesiniGuncelle()
                 }
             }
 
@@ -246,6 +407,10 @@ class MainActivity : Activity() {
                 if (tab === aktifSekme()) {
                     ilerleme.visibility = View.GONE
                 }
+                sayfayiTara(tab, null)
+                handler.postDelayed({
+                    if (sekmeler.contains(tab)) sayfayiTara(tab, null)
+                }, 3000)
             }
         }
 
@@ -319,6 +484,7 @@ class MainActivity : Activity() {
         ilerleme.visibility = View.GONE
         adres.setText(if (t.anaSayfada) "" else t.url)
         sayac.text = sekmeler.size.toString()
+        medyaDugmesiniGuncelle()
 
         if (t.gizli) {
             adres.setBackgroundResource(R.drawable.arama_gizli_bg)
