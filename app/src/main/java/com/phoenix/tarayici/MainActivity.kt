@@ -1,12 +1,23 @@
 package com.phoenix.tarayici
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -15,6 +26,7 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -27,6 +39,7 @@ import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 
 class MainActivity : Activity() {
 
@@ -39,9 +52,15 @@ class MainActivity : Activity() {
     private lateinit var sekmeListesi: View
     private lateinit var sekmeSatirlari: LinearLayout
     private lateinit var sayac: TextView
+    private lateinit var indirmeListesi: View
+    private lateinit var indirmeSatirlari: LinearLayout
+    private lateinit var indirme: IndirmeYoneticisi
 
     private val sekmeler = mutableListOf<Tab>()
     private var aktif = 0
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var bekleyenIndirme: (() -> Unit)? = null
 
     private val siteler = listOf(
         "Google" to "https://www.google.com",
@@ -54,6 +73,32 @@ class MainActivity : Activity() {
         "Hava Durumu" to "https://www.google.com/search?q=hava+durumu",
         "Harita" to "https://maps.google.com"
     )
+
+    private val indirmeYenileyici = object : Runnable {
+        override fun run() {
+            if (indirmeListesi.visibility == View.VISIBLE) {
+                val aktifVar = indirmeListesiniYenile()
+                if (aktifVar) handler.postDelayed(this, 1000)
+            }
+        }
+    }
+
+    private val bitisAlici = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            val b = indirme.liste().firstOrNull { it.id == id }
+            if (b != null) {
+                if (b.durum == DownloadManager.STATUS_SUCCESSFUL) {
+                    Toast.makeText(this@MainActivity, "İndirme tamamlandı: ${b.ad}", Toast.LENGTH_LONG).show()
+                } else if (b.durum == DownloadManager.STATUS_FAILED) {
+                    Toast.makeText(this@MainActivity, "İndirme başarısız: ${b.ad}", Toast.LENGTH_LONG).show()
+                }
+            }
+            if (indirmeListesi.visibility == View.VISIBLE) {
+                indirmeListesiniYenile()
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +113,9 @@ class MainActivity : Activity() {
         sekmeListesi = findViewById(R.id.sekmeListesi)
         sekmeSatirlari = findViewById(R.id.sekmeSatirlari)
         sayac = findViewById(R.id.sayac)
+        indirmeListesi = findViewById(R.id.indirmeListesi)
+        indirmeSatirlari = findViewById(R.id.indirmeSatirlari)
+        indirme = IndirmeYoneticisi(this)
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -104,8 +152,17 @@ class MainActivity : Activity() {
 
         findViewById<View>(R.id.btnSekmeler).setOnClickListener {
             klavyeyiKapat()
+            indirmeListesi.visibility = View.GONE
             listeyiYenile()
             sekmeListesi.visibility = View.VISIBLE
+        }
+
+        findViewById<View>(R.id.btnIndirilenler).setOnClickListener {
+            klavyeyiKapat()
+            sekmeListesi.visibility = View.GONE
+            indirmeListesi.visibility = View.VISIBLE
+            handler.removeCallbacks(indirmeYenileyici)
+            handler.post(indirmeYenileyici)
         }
 
         findViewById<View>(R.id.btnYeniSekme).setOnClickListener { yeniSekme(false) }
@@ -113,9 +170,28 @@ class MainActivity : Activity() {
         findViewById<View>(R.id.btnListeKapat).setOnClickListener {
             sekmeListesi.visibility = View.GONE
         }
+        findViewById<View>(R.id.btnIndirmeKapat).setOnClickListener {
+            indirmeListesi.visibility = View.GONE
+        }
+
+        val filtre = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(bitisAlici, filtre, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(bitisAlici, filtre)
+        }
 
         kisayollariOlustur()
         yeniSekme(false)
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(indirmeYenileyici)
+        try {
+            unregisterReceiver(bitisAlici)
+        } catch (e: Exception) {
+        }
+        super.onDestroy()
     }
 
     private fun dp(deger: Int): Int {
@@ -183,6 +259,10 @@ class MainActivity : Activity() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!title.isNullOrEmpty()) tab.baslik = title
             }
+        }
+
+        web.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            indirmeSor(url, userAgent, contentDisposition, mimeType, tab.url)
         }
 
         webKapsayici.addView(web)
@@ -314,6 +394,178 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- İNDİRME ----------
+
+    private fun indirmeSor(
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mime: String?,
+        referer: String?
+    ) {
+        if (url.startsWith("blob:") || url.startsWith("data:")) {
+            Toast.makeText(
+                this,
+                "Bu bağlantı türü (blob/data) henüz desteklenmiyor",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val dosyaAdi = URLUtil.guessFileName(url, contentDisposition, mime)
+
+        AlertDialog.Builder(this)
+            .setTitle("İndirilsin mi?")
+            .setMessage(dosyaAdi)
+            .setPositiveButton("İndir") { _, _ ->
+                indirmeyiBaslat(url, userAgent, mime, referer, dosyaAdi)
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun indirmeyiBaslat(
+        url: String,
+        userAgent: String?,
+        mime: String?,
+        referer: String?,
+        dosyaAdi: String
+    ) {
+        val yap = {
+            try {
+                indirme.baslat(url, userAgent, mime, referer, dosyaAdi)
+                Toast.makeText(this, "İndirme başladı: $dosyaAdi", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this,
+                    "İndirme başlatılamadı: ${e.message}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        if (Build.VERSION.SDK_INT <= 28 &&
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            bekleyenIndirme = yap
+            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 100)
+        } else {
+            yap()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) {
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                bekleyenIndirme?.invoke()
+            } else {
+                Toast.makeText(this, "Depolama izni verilmedi, indirilemez", Toast.LENGTH_LONG).show()
+            }
+            bekleyenIndirme = null
+        }
+    }
+
+    // Döndürdüğü değer: devam eden (aktif) indirme var mı
+    private fun indirmeListesiniYenile(): Boolean {
+        val liste = indirme.liste()
+        indirmeSatirlari.removeAllViews()
+
+        if (liste.isEmpty()) {
+            val bos = TextView(this)
+            bos.text = "Henüz indirme yok"
+            bos.textSize = 15f
+            bos.setTextColor(0xFF777777.toInt())
+            bos.gravity = Gravity.CENTER
+            bos.setPadding(dp(16), dp(32), dp(16), dp(32))
+            indirmeSatirlari.addView(bos)
+            return false
+        }
+
+        var aktifVar = false
+
+        for (b in liste) {
+            if (indirme.aktifMi(b)) aktifVar = true
+
+            val satir = LinearLayout(this)
+            satir.orientation = LinearLayout.HORIZONTAL
+            satir.gravity = Gravity.CENTER_VERTICAL
+            satir.setBackgroundResource(R.drawable.kutucuk)
+            satir.setPadding(dp(14), dp(8), dp(4), dp(8))
+
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.bottomMargin = dp(6)
+            satir.layoutParams = lp
+
+            val sol = LinearLayout(this)
+            sol.orientation = LinearLayout.VERTICAL
+            sol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+            val ad = TextView(this)
+            ad.text = b.ad
+            ad.textSize = 15f
+            ad.setTextColor(0xFF000000.toInt())
+            ad.setTypeface(null, Typeface.BOLD)
+            ad.maxLines = 1
+            ad.ellipsize = TextUtils.TruncateAt.END
+
+            val durum = TextView(this)
+            durum.text = indirme.metin(b)
+            durum.textSize = 13f
+            durum.setTextColor(0xFF555555.toInt())
+
+            sol.addView(ad)
+            sol.addView(durum)
+
+            val kapat = TextView(this)
+            kapat.text = "✕"
+            kapat.textSize = 18f
+            kapat.setTextColor(0xFF000000.toInt())
+            kapat.setPadding(dp(14), dp(12), dp(14), dp(12))
+            kapat.setOnClickListener {
+                indirme.kaldir(b)
+                indirmeListesiniYenile()
+            }
+
+            satir.setOnClickListener {
+                if (b.durum == DownloadManager.STATUS_SUCCESSFUL) {
+                    dosyayiAc(b.id)
+                }
+            }
+
+            satir.addView(sol)
+            satir.addView(kapat)
+            indirmeSatirlari.addView(satir)
+        }
+
+        return aktifVar
+    }
+
+    private fun dosyayiAc(id: Long) {
+        val intent = indirme.acmaIntenti(id)
+        if (intent == null) {
+            Toast.makeText(this, "Dosya bulunamadı", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, "Bu dosyayı açacak uygulama yok", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "Dosya açılamadı: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------- GENEL ----------
+
     private fun kisayollariOlustur() {
         for ((isim, url) in siteler) {
             val kutu = TextView(this)
@@ -375,7 +627,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (sekmeListesi.visibility == View.VISIBLE) {
+        if (indirmeListesi.visibility == View.VISIBLE) {
+            indirmeListesi.visibility = View.GONE
+        } else if (sekmeListesi.visibility == View.VISIBLE) {
             sekmeListesi.visibility = View.GONE
         } else if (!geriGit()) {
             super.onBackPressed()
