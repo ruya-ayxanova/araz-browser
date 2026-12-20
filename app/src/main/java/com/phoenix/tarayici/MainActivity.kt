@@ -10,6 +10,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
@@ -45,6 +46,8 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONTokener
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
 
@@ -61,6 +64,18 @@ class MainActivity : Activity() {
     private lateinit var indirmeSatirlari: LinearLayout
     private lateinit var indirme: IndirmeYoneticisi
     private lateinit var btnMedya: TextView
+
+    private lateinit var ayarlar: SharedPreferences
+    private lateinit var ayarPaneli: LinearLayout
+    private lateinit var ayarReklamSatir: TextView
+    private lateinit var ayarGeceSatir: TextView
+    private lateinit var ayarBilgi: TextView
+    private lateinit var btnAyar: TextView
+
+    @Volatile
+    private var reklamEngelle = true
+    private var gece = false
+    private val engellenen = AtomicInteger(0)
 
     private val sekmeler = mutableListOf<Tab>()
     private var aktif = 0
@@ -79,6 +94,33 @@ class MainActivity : Activity() {
         "Hava Durumu" to "https://www.google.com/search?q=hava+durumu",
         "Harita" to "https://maps.google.com"
     )
+
+    private val reklamAlanlari = hashSetOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "googletagservices.com", "adservice.google.com", "google-analytics.com",
+        "adnxs.com", "adsrvr.org", "taboola.com", "outbrain.com", "criteo.com",
+        "criteo.net", "rubiconproject.com", "pubmatic.com", "openx.net",
+        "casalemedia.com", "moatads.com", "scorecardresearch.com", "quantserve.com",
+        "amazon-adsystem.com", "advertising.com", "popads.net", "propellerads.com",
+        "adsterra.com", "exoclick.com", "mgid.com", "revcontent.com",
+        "smartadserver.com", "2mdn.net", "adform.net", "teads.tv", "yieldmo.com",
+        "sharethrough.com", "media.net", "hotjar.com", "bat.bing.com",
+        "ads.twitter.com", "analytics.twitter.com", "ads.linkedin.com",
+        "an.facebook.com", "adcolony.com", "applovin.com", "chartboost.com",
+        "inmobi.com", "mopub.com", "vungle.com", "startapp.com"
+    )
+
+    private val REKLAM_JS =
+        """(function(){if(document.getElementById('phx-ads'))return;var s=document.createElement('style');s.id='phx-ads';s.textContent="ins.adsbygoogle,.adsbygoogle,[id^='google_ads_'],[id^='div-gpt-ad'],iframe[src*='doubleclick.net'],iframe[src*='googlesyndication.com'],iframe[src*='adnxs.com'],.ad-slot,.ad-banner,.ad-container,.advertisement,.sponsored-ad{display:none!important}";(document.head||document.documentElement).appendChild(s);})()"""
+
+    private val REKLAM_KAPAT_JS =
+        """(function(){var e=document.getElementById('phx-ads');if(e)e.remove();})()"""
+
+    private val GECE_JS =
+        """(function(){if(document.getElementById('phx-gece'))return;var s=document.createElement('style');s.id='phx-gece';s.textContent="html{filter:invert(1) hue-rotate(180deg)!important;background:#fff}img,video,picture,canvas,iframe{filter:invert(1) hue-rotate(180deg)!important}";(document.head||document.documentElement).appendChild(s);})()"""
+
+    private val GECE_KAPAT_JS =
+        """(function(){var e=document.getElementById('phx-gece');if(e)e.remove();})()"""
 
     private val indirmeYenileyici = object : Runnable {
         override fun run() {
@@ -123,7 +165,12 @@ class MainActivity : Activity() {
         indirmeSatirlari = findViewById(R.id.indirmeSatirlari)
         indirme = IndirmeYoneticisi(this)
 
+        ayarlar = getSharedPreferences("ayarlar", Context.MODE_PRIVATE)
+        reklamEngelle = ayarlar.getBoolean("reklam", true)
+        gece = ayarlar.getBoolean("gece", false)
+
         medyaDugmesiniOlustur()
+        ayarPaneliniOlustur()
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -160,6 +207,7 @@ class MainActivity : Activity() {
 
         findViewById<View>(R.id.btnSekmeler).setOnClickListener {
             klavyeyiKapat()
+            ayarPaneli.visibility = View.GONE
             indirmeListesi.visibility = View.GONE
             listeyiYenile()
             sekmeListesi.visibility = View.VISIBLE
@@ -167,6 +215,7 @@ class MainActivity : Activity() {
 
         findViewById<View>(R.id.btnIndirilenler).setOnClickListener {
             klavyeyiKapat()
+            ayarPaneli.visibility = View.GONE
             sekmeListesi.visibility = View.GONE
             indirmeListesi.visibility = View.VISIBLE
             handler.removeCallbacks(indirmeYenileyici)
@@ -189,8 +238,8 @@ class MainActivity : Activity() {
             registerReceiver(bitisAlici, filtre)
         }
 
-        kisayollariOlustur()
         yeniSekme(false)
+        temayiUygula()
     }
 
     override fun onDestroy() {
@@ -207,6 +256,168 @@ class MainActivity : Activity() {
     }
 
     private fun aktifSekme(): Tab = sekmeler[aktif]
+
+    // ---------- AYARLAR ----------
+
+    private fun ayarSatiri(): TextView {
+        val t = TextView(this)
+        t.textSize = 16f
+        t.setTextColor(0xFF000000.toInt())
+        t.setBackgroundResource(R.drawable.kutucuk)
+        t.setPadding(dp(16), dp(16), dp(16), dp(16))
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.bottomMargin = dp(8)
+        t.layoutParams = lp
+        return t
+    }
+
+    private fun ayarPaneliniOlustur() {
+        btnAyar = TextView(this)
+        btnAyar.text = "⚙"
+        btnAyar.textSize = 24f
+        btnAyar.gravity = Gravity.CENTER
+        btnAyar.setTextColor(0xFF000000.toInt())
+        val ustBar = adres.parent as LinearLayout
+        val ulp = LinearLayout.LayoutParams(dp(44), dp(44))
+        ulp.marginStart = dp(8)
+        ustBar.addView(btnAyar, ulp)
+        btnAyar.setOnClickListener { ayarPaneliniAc() }
+
+        ayarPaneli = LinearLayout(this)
+        ayarPaneli.orientation = LinearLayout.VERTICAL
+        ayarPaneli.setBackgroundColor(0xFFFFFFFF.toInt())
+        ayarPaneli.isClickable = true
+        ayarPaneli.visibility = View.GONE
+        ayarPaneli.setPadding(dp(8), dp(8), dp(8), 0)
+
+        val baslik = TextView(this)
+        baslik.text = "Ayarlar"
+        baslik.textSize = 20f
+        baslik.setTypeface(null, Typeface.BOLD)
+        baslik.setTextColor(0xFF000000.toInt())
+        baslik.gravity = Gravity.CENTER
+        baslik.setPadding(0, dp(8), 0, dp(16))
+
+        ayarReklamSatir = ayarSatiri()
+        ayarReklamSatir.setOnClickListener { reklamDegistir() }
+
+        ayarGeceSatir = ayarSatiri()
+        ayarGeceSatir.setOnClickListener { geceDegistir() }
+
+        ayarBilgi = TextView(this)
+        ayarBilgi.textSize = 14f
+        ayarBilgi.setTextColor(0xFF555555.toInt())
+        ayarBilgi.setPadding(dp(8), dp(8), dp(8), dp(8))
+
+        val bosluk = View(this)
+        bosluk.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+
+        val kapat = TextView(this)
+        kapat.text = "Kapat"
+        kapat.textSize = 16f
+        kapat.gravity = Gravity.CENTER
+        kapat.setTextColor(0xFF000000.toInt())
+        kapat.setBackgroundColor(0xFFF3F3F3.toInt())
+        kapat.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        kapat.setOnClickListener { ayarPaneli.visibility = View.GONE }
+
+        ayarPaneli.addView(baslik)
+        ayarPaneli.addView(ayarReklamSatir)
+        ayarPaneli.addView(ayarGeceSatir)
+        ayarPaneli.addView(ayarBilgi)
+        ayarPaneli.addView(bosluk)
+        ayarPaneli.addView(kapat)
+
+        val kap = webKapsayici.parent as FrameLayout
+        kap.addView(
+            ayarPaneli,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        ayarMetinleriniGuncelle()
+    }
+
+    private fun ayarMetinleriniGuncelle() {
+        ayarReklamSatir.text =
+            "Reklam engelleyici: " + (if (reklamEngelle) "AÇIK ✓" else "KAPALI")
+        ayarGeceSatir.text =
+            "Gece modu: " + (if (gece) "AÇIK ✓" else "KAPALI")
+        ayarBilgi.text =
+            "Bu oturumda engellenen reklam/izleyici isteği: ${engellenen.get()}"
+    }
+
+    private fun ayarPaneliniAc() {
+        klavyeyiKapat()
+        sekmeListesi.visibility = View.GONE
+        indirmeListesi.visibility = View.GONE
+        ayarMetinleriniGuncelle()
+        ayarPaneli.visibility = View.VISIBLE
+    }
+
+    private fun reklamDegistir() {
+        reklamEngelle = !reklamEngelle
+        ayarlar.edit().putBoolean("reklam", reklamEngelle).apply()
+        for (s in sekmeler) {
+            s.web.evaluateJavascript(if (reklamEngelle) REKLAM_JS else REKLAM_KAPAT_JS, null)
+        }
+        ayarMetinleriniGuncelle()
+        Toast.makeText(this, "Tam etki için sayfayı yenile", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun geceDegistir() {
+        gece = !gece
+        ayarlar.edit().putBoolean("gece", gece).apply()
+        temayiUygula()
+        ayarMetinleriniGuncelle()
+    }
+
+    private fun yerelKaranlik(): Boolean {
+        return Build.VERSION.SDK_INT in 29..32
+    }
+
+    @Suppress("DEPRECATION")
+    private fun karanlikUygula(web: WebView) {
+        if (yerelKaranlik()) {
+            web.settings.forceDark =
+                if (gece) WebSettings.FORCE_DARK_ON else WebSettings.FORCE_DARK_OFF
+        }
+        web.setBackgroundColor(if (gece) 0xFF121212.toInt() else 0xFFFFFFFF.toInt())
+    }
+
+    private fun temayiUygula() {
+        val yazi = if (gece) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+
+        val kok = (webKapsayici.parent as View).parent as View
+        kok.setBackgroundColor(if (gece) 0xFF121212.toInt() else 0xFFFFFFFF.toInt())
+
+        val altBar = findViewById<View>(R.id.btnGeri).parent as LinearLayout
+        altBar.setBackgroundColor(if (gece) 0xFF1F1F1F.toInt() else 0xFFF3F3F3.toInt())
+        for (i in 0 until altBar.childCount) {
+            val c = altBar.getChildAt(i)
+            if (c is TextView) c.setTextColor(yazi)
+        }
+        sayac.setTextColor(yazi)
+        sayac.background?.mutate()?.setTint(yazi)
+        btnAyar.setTextColor(yazi)
+
+        kisayollar.removeAllViews()
+        kisayollariOlustur()
+
+        for (s in sekmeler) {
+            karanlikUygula(s.web)
+            if (!yerelKaranlik()) {
+                s.web.evaluateJavascript(if (gece) GECE_JS else GECE_KAPAT_JS, null)
+            }
+        }
+
+        gorunumuGuncelle()
+    }
 
     // ---------- MEDYA ALGILAMA ----------
 
@@ -343,6 +554,25 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---------- REKLAM ENGELLEME ----------
+
+    private fun reklamMi(host: String): Boolean {
+        var h = host.lowercase()
+        while (true) {
+            if (reklamAlanlari.contains(h)) return true
+            val i = h.indexOf('.')
+            if (i < 0) return false
+            h = h.substring(i + 1)
+        }
+    }
+
+    private fun sayfaBetikleri(tab: Tab) {
+        if (!sekmeler.contains(tab)) return
+        if (reklamEngelle) tab.web.evaluateJavascript(REKLAM_JS, null)
+        if (gece && !yerelKaranlik()) tab.web.evaluateJavascript(GECE_JS, null)
+        sayfayiTara(tab, null)
+    }
+
     // ---------- SEKMELER ----------
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -367,6 +597,8 @@ class MainActivity : Activity() {
             web.settings.saveFormData = false
         }
 
+        karanlikUygula(web)
+
         val tab = Tab(web, gizli)
 
         web.webViewClient = object : WebViewClient() {
@@ -382,6 +614,18 @@ class MainActivity : Activity() {
                 view: WebView,
                 request: WebResourceRequest
             ): WebResourceResponse? {
+                if (reklamEngelle && !request.isForMainFrame) {
+                    val host = request.url.host
+                    if (host != null && reklamMi(host)) {
+                        engellenen.incrementAndGet()
+                        return WebResourceResponse(
+                            "text/plain",
+                            "utf-8",
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                }
+
                 if (request.method == "GET") {
                     val u = request.url.toString()
                     val tur = medyaTuru(u)
@@ -407,10 +651,8 @@ class MainActivity : Activity() {
                 if (tab === aktifSekme()) {
                     ilerleme.visibility = View.GONE
                 }
-                sayfayiTara(tab, null)
-                handler.postDelayed({
-                    if (sekmeler.contains(tab)) sayfayiTara(tab, null)
-                }, 3000)
+                sayfaBetikleri(tab)
+                handler.postDelayed({ sayfaBetikleri(tab) }, 3000)
             }
         }
 
@@ -486,26 +728,34 @@ class MainActivity : Activity() {
         sayac.text = sekmeler.size.toString()
         medyaDugmesiniGuncelle()
 
-        if (t.gizli) {
+        val koyu = t.gizli || gece
+
+        if (koyu) {
             adres.setBackgroundResource(R.drawable.arama_gizli_bg)
             adres.setTextColor(0xFFFFFFFF.toInt())
             adres.setHintTextColor(0xFFBBBBBB.toInt())
-            adres.hint = "Gizli sekme: ara veya adres yaz"
-            anaSayfa.setBackgroundColor(0xFF2B2B2B.toInt())
-            anaBaslik.setTextColor(0xFFFFFFFF.toInt())
-            anaBaslik.text = "Gizli Sekme"
+        } else {
+            adres.setBackgroundResource(R.drawable.arama_bg)
+            adres.setTextColor(0xFF000000.toInt())
+            adres.setHintTextColor(0xFF777777.toInt())
+        }
+
+        adres.hint = if (t.gizli) "Gizli sekme: ara veya adres yaz" else "Ara veya adres yaz"
+
+        anaSayfa.setBackgroundColor(
+            if (t.gizli) 0xFF2B2B2B.toInt()
+            else if (gece) 0xFF121212.toInt()
+            else 0xFFFFFFFF.toInt()
+        )
+        anaBaslik.setTextColor(if (koyu) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
+        anaBaslik.text = if (t.gizli) "Gizli Sekme" else "Phoenix Tarayıcı"
+
+        if (t.gizli) {
             window.setFlags(
                 WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE
             )
         } else {
-            adres.setBackgroundResource(R.drawable.arama_bg)
-            adres.setTextColor(0xFF000000.toInt())
-            adres.setHintTextColor(0xFF777777.toInt())
-            adres.hint = "Ara veya adres yaz"
-            anaSayfa.setBackgroundColor(0xFFFFFFFF.toInt())
-            anaBaslik.setTextColor(0xFF000000.toInt())
-            anaBaslik.text = "Phoenix Tarayıcı"
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
@@ -738,8 +988,16 @@ class MainActivity : Activity() {
             kutu.text = isim
             kutu.gravity = Gravity.CENTER
             kutu.textSize = 14f
-            kutu.setTextColor(0xFF000000.toInt())
-            kutu.setBackgroundResource(R.drawable.kutucuk)
+            if (gece) {
+                val bg = GradientDrawable()
+                bg.setColor(0xFF2C2C2C.toInt())
+                bg.cornerRadius = dp(16).toFloat()
+                kutu.background = bg
+                kutu.setTextColor(0xFFFFFFFF.toInt())
+            } else {
+                kutu.setBackgroundResource(R.drawable.kutucuk)
+                kutu.setTextColor(0xFF000000.toInt())
+            }
             kutu.setOnClickListener { yukle(url) }
 
             val p = GridLayout.LayoutParams(
@@ -793,7 +1051,9 @@ class MainActivity : Activity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (indirmeListesi.visibility == View.VISIBLE) {
+        if (ayarPaneli.visibility == View.VISIBLE) {
+            ayarPaneli.visibility = View.GONE
+        } else if (indirmeListesi.visibility == View.VISIBLE) {
             indirmeListesi.visibility = View.GONE
         } else if (sekmeListesi.visibility == View.VISIBLE) {
             sekmeListesi.visibility = View.GONE
