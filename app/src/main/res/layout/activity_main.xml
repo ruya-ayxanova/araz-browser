@@ -55,6 +55,7 @@
                 android:padding="16dp">
 
                 <TextView
+                    android:id="@+id/anaBaslik"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:gravity="center"
@@ -73,11 +74,74 @@
             </LinearLayout>
         </ScrollView>
 
-        <WebView
-            android:id="@+id/web"
+        <FrameLayout
+            android:id="@+id/webKapsayici"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <LinearLayout
+            android:id="@+id/sekmeListesi"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:visibility="gone" />
+            android:background="#FFFFFF"
+            android:clickable="true"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:padding="8dp">
+
+                <TextView
+                    android:id="@+id/btnYeniSekme"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/kutucuk"
+                    android:gravity="center"
+                    android:text="＋ Yeni sekme"
+                    android:textColor="#000000"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/btnYeniGizli"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/kutucuk"
+                    android:gravity="center"
+                    android:text="🕶 Gizli sekme"
+                    android:textColor="#000000"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <ScrollView
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+
+                <LinearLayout
+                    android:id="@+id/sekmeSatirlari"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="8dp" />
+            </ScrollView>
+
+            <TextView
+                android:id="@+id/btnListeKapat"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:background="#F3F3F3"
+                android:gravity="center"
+                android:text="Kapat"
+                android:textColor="#000000"
+                android:textSize="16sp" />
+        </LinearLayout>
     </FrameLayout>
 
     <LinearLayout
@@ -125,5 +189,24 @@
             android:text="⌂"
             android:textColor="#000000"
             android:textSize="26sp" />
+
+        <FrameLayout
+            android:id="@+id/btnSekmeler"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1">
+
+            <TextView
+                android:id="@+id/sayac"
+                android:layout_width="32dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center"
+                android:background="@drawable/sayac_bg"
+                android:gravity="center"
+                android:text="1"
+                android:textColor="#000000"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+        </FrameLayout>
     </LinearLayout>
 </LinearLayout>
