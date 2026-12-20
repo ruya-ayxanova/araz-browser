@@ -42,11 +42,15 @@ import android.widget.FrameLayout
 import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
@@ -69,8 +73,21 @@ class MainActivity : Activity() {
     private lateinit var ayarPaneli: LinearLayout
     private lateinit var ayarReklamSatir: TextView
     private lateinit var ayarGeceSatir: TextView
+    private lateinit var ayarMasaustuSatir: TextView
+    private lateinit var ayarYerImiSatir: TextView
+    private lateinit var ayarGecmisSatir: TextView
     private lateinit var ayarBilgi: TextView
     private lateinit var btnAyar: TextView
+    private lateinit var btnYer: TextView
+
+    private lateinit var depo: Depo
+    private lateinit var gecmisPaneli: LinearLayout
+    private lateinit var gecmisSatirlari: LinearLayout
+    private lateinit var yerImiPaneli: LinearLayout
+    private lateinit var yerImiSatirlari: LinearLayout
+
+    private lateinit var varsayilanUA: String
+    private val masaustuSekmeler = mutableSetOf<Tab>()
 
     @Volatile
     private var reklamEngelle = true
@@ -82,6 +99,9 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var bekleyenIndirme: (() -> Unit)? = null
+
+    private val MASAUSTU_UA =
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
     private val siteler = listOf(
         "Google" to "https://www.google.com",
@@ -164,6 +184,8 @@ class MainActivity : Activity() {
         indirmeListesi = findViewById(R.id.indirmeListesi)
         indirmeSatirlari = findViewById(R.id.indirmeSatirlari)
         indirme = IndirmeYoneticisi(this)
+        depo = Depo(this)
+        varsayilanUA = WebSettings.getDefaultUserAgent(this)
 
         ayarlar = getSharedPreferences("ayarlar", Context.MODE_PRIVATE)
         reklamEngelle = ayarlar.getBoolean("reklam", true)
@@ -171,6 +193,8 @@ class MainActivity : Activity() {
 
         medyaDugmesiniOlustur()
         ayarPaneliniOlustur()
+        gecmisPaneliniOlustur()
+        yerImiPaneliniOlustur()
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -207,16 +231,14 @@ class MainActivity : Activity() {
 
         findViewById<View>(R.id.btnSekmeler).setOnClickListener {
             klavyeyiKapat()
-            ayarPaneli.visibility = View.GONE
-            indirmeListesi.visibility = View.GONE
+            panelleriKapat()
             listeyiYenile()
             sekmeListesi.visibility = View.VISIBLE
         }
 
         findViewById<View>(R.id.btnIndirilenler).setOnClickListener {
             klavyeyiKapat()
-            ayarPaneli.visibility = View.GONE
-            sekmeListesi.visibility = View.GONE
+            panelleriKapat()
             indirmeListesi.visibility = View.VISIBLE
             handler.removeCallbacks(indirmeYenileyici)
             handler.post(indirmeYenileyici)
@@ -257,6 +279,14 @@ class MainActivity : Activity() {
 
     private fun aktifSekme(): Tab = sekmeler[aktif]
 
+    private fun panelleriKapat() {
+        ayarPaneli.visibility = View.GONE
+        gecmisPaneli.visibility = View.GONE
+        yerImiPaneli.visibility = View.GONE
+        sekmeListesi.visibility = View.GONE
+        indirmeListesi.visibility = View.GONE
+    }
+
     // ---------- AYARLAR ----------
 
     private fun ayarSatiri(): TextView {
@@ -275,14 +305,25 @@ class MainActivity : Activity() {
     }
 
     private fun ayarPaneliniOlustur() {
+        val ustBar = adres.parent as LinearLayout
+
+        btnYer = TextView(this)
+        btnYer.text = "☆"
+        btnYer.textSize = 24f
+        btnYer.gravity = Gravity.CENTER
+        btnYer.setTextColor(0xFF000000.toInt())
+        val ylp = LinearLayout.LayoutParams(dp(44), dp(44))
+        ylp.marginStart = dp(4)
+        ustBar.addView(btnYer, ylp)
+        btnYer.setOnClickListener { yerImiDegistir() }
+
         btnAyar = TextView(this)
         btnAyar.text = "⚙"
         btnAyar.textSize = 24f
         btnAyar.gravity = Gravity.CENTER
         btnAyar.setTextColor(0xFF000000.toInt())
-        val ustBar = adres.parent as LinearLayout
         val ulp = LinearLayout.LayoutParams(dp(44), dp(44))
-        ulp.marginStart = dp(8)
+        ulp.marginStart = dp(4)
         ustBar.addView(btnAyar, ulp)
         btnAyar.setOnClickListener { ayarPaneliniAc() }
 
@@ -307,6 +348,17 @@ class MainActivity : Activity() {
         ayarGeceSatir = ayarSatiri()
         ayarGeceSatir.setOnClickListener { geceDegistir() }
 
+        ayarMasaustuSatir = ayarSatiri()
+        ayarMasaustuSatir.setOnClickListener { masaustuDegistir() }
+
+        ayarYerImiSatir = ayarSatiri()
+        ayarYerImiSatir.text = "★ Yer imleri"
+        ayarYerImiSatir.setOnClickListener { yerImiPaneliniAc() }
+
+        ayarGecmisSatir = ayarSatiri()
+        ayarGecmisSatir.text = "🕘 Geçmiş"
+        ayarGecmisSatir.setOnClickListener { gecmisPaneliniAc() }
+
         ayarBilgi = TextView(this)
         ayarBilgi.textSize = 14f
         ayarBilgi.setTextColor(0xFF555555.toInt())
@@ -327,6 +379,9 @@ class MainActivity : Activity() {
         ayarPaneli.addView(baslik)
         ayarPaneli.addView(ayarReklamSatir)
         ayarPaneli.addView(ayarGeceSatir)
+        ayarPaneli.addView(ayarMasaustuSatir)
+        ayarPaneli.addView(ayarYerImiSatir)
+        ayarPaneli.addView(ayarGecmisSatir)
         ayarPaneli.addView(ayarBilgi)
         ayarPaneli.addView(bosluk)
         ayarPaneli.addView(kapat)
@@ -348,14 +403,20 @@ class MainActivity : Activity() {
             "Reklam engelleyici: " + (if (reklamEngelle) "AÇIK ✓" else "KAPALI")
         ayarGeceSatir.text =
             "Gece modu: " + (if (gece) "AÇIK ✓" else "KAPALI")
+        if (sekmeler.isNotEmpty()) {
+            val acik = masaustuSekmeler.contains(aktifSekme())
+            ayarMasaustuSatir.text =
+                "Masaüstü sitesi (bu sekme): " + (if (acik) "AÇIK ✓" else "KAPALI")
+        } else {
+            ayarMasaustuSatir.text = "Masaüstü sitesi (bu sekme): KAPALI"
+        }
         ayarBilgi.text =
             "Bu oturumda engellenen reklam/izleyici isteği: ${engellenen.get()}"
     }
 
     private fun ayarPaneliniAc() {
         klavyeyiKapat()
-        sekmeListesi.visibility = View.GONE
-        indirmeListesi.visibility = View.GONE
+        panelleriKapat()
         ayarMetinleriniGuncelle()
         ayarPaneli.visibility = View.VISIBLE
     }
@@ -417,6 +478,300 @@ class MainActivity : Activity() {
         }
 
         gorunumuGuncelle()
+    }
+
+    // ---------- MASAÜSTÜ SİTESİ ----------
+
+    private fun masaustuDegistir() {
+        val t = aktifSekme()
+        val aciliyor = !masaustuSekmeler.contains(t)
+        if (aciliyor) masaustuSekmeler.add(t) else masaustuSekmeler.remove(t)
+
+        t.web.settings.userAgentString = if (aciliyor) MASAUSTU_UA else varsayilanUA
+
+        if (!t.anaSayfada) {
+            t.web.reload()
+            ayarPaneli.visibility = View.GONE
+        }
+        ayarMetinleriniGuncelle()
+        Toast.makeText(
+            this,
+            if (aciliyor) "Masaüstü sitesi açık" else "Mobil site açık",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    // ---------- YER İMİ ----------
+
+    private fun yerImiDugmesiniGuncelle() {
+        if (sekmeler.isEmpty()) return
+        val t = aktifSekme()
+        val isli = !t.anaSayfada && depo.yerImiVarMi(t.url)
+        btnYer.text = if (isli) "★" else "☆"
+        btnYer.setTextColor(
+            if (isli) 0xFFFFB300.toInt()
+            else if (gece) 0xFFFFFFFF.toInt()
+            else 0xFF000000.toInt()
+        )
+    }
+
+    private fun yerImiDegistir() {
+        val t = aktifSekme()
+        if (t.anaSayfada || !t.url.startsWith("http")) {
+            Toast.makeText(this, "Önce bir sayfa aç", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (depo.yerImiVarMi(t.url)) {
+            depo.yerImiSil(t.url)
+            Toast.makeText(this, "Yer imi kaldırıldı", Toast.LENGTH_SHORT).show()
+        } else {
+            val b = t.web.title ?: ""
+            depo.yerImiEkle(if (b.isNotEmpty()) b else t.url, t.url)
+            Toast.makeText(this, "Yer imi eklendi", Toast.LENGTH_SHORT).show()
+        }
+        yerImiDugmesiniGuncelle()
+    }
+
+    // ---------- GEÇMİŞ VE YER İMİ PANELLERİ ----------
+
+    private fun panelOlustur(
+        baslikMetni: String,
+        satirlar: LinearLayout,
+        temizleMetni: String?,
+        temizleIslem: (() -> Unit)?,
+        kapatIslem: () -> Unit
+    ): LinearLayout {
+        val p = LinearLayout(this)
+        p.orientation = LinearLayout.VERTICAL
+        p.setBackgroundColor(0xFFFFFFFF.toInt())
+        p.isClickable = true
+        p.visibility = View.GONE
+        p.setPadding(dp(8), dp(8), dp(8), 0)
+
+        val baslik = TextView(this)
+        baslik.text = baslikMetni
+        baslik.textSize = 20f
+        baslik.setTypeface(null, Typeface.BOLD)
+        baslik.setTextColor(0xFF000000.toInt())
+        baslik.gravity = Gravity.CENTER
+        baslik.setPadding(0, dp(8), 0, dp(12))
+
+        satirlar.orientation = LinearLayout.VERTICAL
+        val sv = ScrollView(this)
+        sv.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        sv.addView(
+            satirlar,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val altBar = LinearLayout(this)
+        altBar.orientation = LinearLayout.HORIZONTAL
+        altBar.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+
+        if (temizleMetni != null && temizleIslem != null) {
+            val temizle = TextView(this)
+            temizle.text = temizleMetni
+            temizle.textSize = 16f
+            temizle.gravity = Gravity.CENTER
+            temizle.setTextColor(0xFFC62828.toInt())
+            temizle.setBackgroundColor(0xFFF3F3F3.toInt())
+            temizle.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            temizle.setOnClickListener { temizleIslem() }
+            altBar.addView(temizle)
+        }
+
+        val kapat = TextView(this)
+        kapat.text = "Kapat"
+        kapat.textSize = 16f
+        kapat.gravity = Gravity.CENTER
+        kapat.setTextColor(0xFF000000.toInt())
+        kapat.setBackgroundColor(0xFFE6E6E6.toInt())
+        kapat.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+        kapat.setOnClickListener { kapatIslem() }
+        altBar.addView(kapat)
+
+        p.addView(baslik)
+        p.addView(sv)
+        p.addView(altBar)
+
+        val kap = webKapsayici.parent as FrameLayout
+        kap.addView(
+            p,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        return p
+    }
+
+    private fun kayitSatiri(
+        baslikMetni: String,
+        altMetin: String,
+        ac: () -> Unit,
+        sil: () -> Unit
+    ): LinearLayout {
+        val satir = LinearLayout(this)
+        satir.orientation = LinearLayout.HORIZONTAL
+        satir.gravity = Gravity.CENTER_VERTICAL
+        satir.setBackgroundResource(R.drawable.kutucuk)
+        satir.setPadding(dp(14), dp(8), dp(4), dp(8))
+
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.bottomMargin = dp(6)
+        satir.layoutParams = lp
+
+        val sol = LinearLayout(this)
+        sol.orientation = LinearLayout.VERTICAL
+        sol.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+        val ad = TextView(this)
+        ad.text = baslikMetni
+        ad.textSize = 15f
+        ad.setTextColor(0xFF000000.toInt())
+        ad.setTypeface(null, Typeface.BOLD)
+        ad.maxLines = 1
+        ad.ellipsize = TextUtils.TruncateAt.END
+
+        val alt = TextView(this)
+        alt.text = altMetin
+        alt.textSize = 13f
+        alt.setTextColor(0xFF555555.toInt())
+        alt.maxLines = 1
+        alt.ellipsize = TextUtils.TruncateAt.END
+
+        sol.addView(ad)
+        sol.addView(alt)
+
+        val kapat = TextView(this)
+        kapat.text = "✕"
+        kapat.textSize = 18f
+        kapat.setTextColor(0xFF000000.toInt())
+        kapat.setPadding(dp(14), dp(12), dp(14), dp(12))
+        kapat.setOnClickListener { sil() }
+
+        satir.setOnClickListener { ac() }
+
+        satir.addView(sol)
+        satir.addView(kapat)
+        return satir
+    }
+
+    private fun bosMetin(metin: String): TextView {
+        val bos = TextView(this)
+        bos.text = metin
+        bos.textSize = 15f
+        bos.setTextColor(0xFF777777.toInt())
+        bos.gravity = Gravity.CENTER
+        bos.setPadding(dp(16), dp(32), dp(16), dp(32))
+        return bos
+    }
+
+    private fun gecmisPaneliniOlustur() {
+        gecmisSatirlari = LinearLayout(this)
+        gecmisPaneli = panelOlustur(
+            "Geçmiş",
+            gecmisSatirlari,
+            "Tümünü temizle",
+            {
+                AlertDialog.Builder(this)
+                    .setTitle("Geçmiş silinsin mi?")
+                    .setMessage("Tüm geçmiş kayıtları silinecek.")
+                    .setPositiveButton("Sil") { _, _ ->
+                        depo.gecmisiTemizle()
+                        gecmisiYenile()
+                    }
+                    .setNegativeButton("İptal", null)
+                    .show()
+            },
+            { gecmisPaneli.visibility = View.GONE }
+        )
+    }
+
+    private fun yerImiPaneliniOlustur() {
+        yerImiSatirlari = LinearLayout(this)
+        yerImiPaneli = panelOlustur(
+            "Yer imleri",
+            yerImiSatirlari,
+            null,
+            null,
+            { yerImiPaneli.visibility = View.GONE }
+        )
+    }
+
+    private fun gecmisPaneliniAc() {
+        klavyeyiKapat()
+        panelleriKapat()
+        gecmisiYenile()
+        gecmisPaneli.visibility = View.VISIBLE
+    }
+
+    private fun yerImiPaneliniAc() {
+        klavyeyiKapat()
+        panelleriKapat()
+        yerImiListesiniYenile()
+        yerImiPaneli.visibility = View.VISIBLE
+    }
+
+    private fun gecmisiYenile() {
+        gecmisSatirlari.removeAllViews()
+        val liste = depo.gecmis()
+        if (liste.isEmpty()) {
+            gecmisSatirlari.addView(bosMetin("Geçmiş boş"))
+            return
+        }
+        val bicim = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+        for (k in liste) {
+            val host = Uri.parse(k.url).host ?: k.url
+            val alt = bicim.format(Date(k.zaman)) + " · " + host
+            gecmisSatirlari.addView(
+                kayitSatiri(
+                    k.baslik,
+                    alt,
+                    {
+                        gecmisPaneli.visibility = View.GONE
+                        yukle(k.url)
+                    },
+                    {
+                        depo.gecmistenSil(k.url)
+                        gecmisiYenile()
+                    }
+                )
+            )
+        }
+    }
+
+    private fun yerImiListesiniYenile() {
+        yerImiSatirlari.removeAllViews()
+        val liste = depo.yerImleri()
+        if (liste.isEmpty()) {
+            yerImiSatirlari.addView(bosMetin("Henüz yer imi yok.\nBir sayfada üstteki ☆ düğmesine bas."))
+            return
+        }
+        for (k in liste) {
+            val host = Uri.parse(k.url).host ?: k.url
+            yerImiSatirlari.addView(
+                kayitSatiri(
+                    k.baslik,
+                    host,
+                    {
+                        yerImiPaneli.visibility = View.GONE
+                        yukle(k.url)
+                    },
+                    {
+                        depo.yerImiSil(k.url)
+                        yerImiListesiniYenile()
+                        yerImiDugmesiniGuncelle()
+                    }
+                )
+            )
+        }
     }
 
     // ---------- MEDYA ALGILAMA ----------
@@ -644,12 +999,17 @@ class MainActivity : Activity() {
                     ilerleme.progress = 0
                     ilerleme.visibility = View.VISIBLE
                     medyaDugmesiniGuncelle()
+                    yerImiDugmesiniGuncelle()
                 }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 if (tab === aktifSekme()) {
                     ilerleme.visibility = View.GONE
+                    yerImiDugmesiniGuncelle()
+                }
+                if (!tab.gizli && url.startsWith("http")) {
+                    depo.gecmiseEkle(view.title ?: "", url)
                 }
                 sayfaBetikleri(tab)
                 handler.postDelayed({ sayfaBetikleri(tab) }, 3000)
@@ -664,7 +1024,12 @@ class MainActivity : Activity() {
             }
 
             override fun onReceivedTitle(view: WebView, title: String?) {
-                if (!title.isNullOrEmpty()) tab.baslik = title
+                if (!title.isNullOrEmpty()) {
+                    tab.baslik = title
+                    if (!tab.gizli && tab.url.startsWith("http")) {
+                        depo.gecmiseEkle(title, tab.url)
+                    }
+                }
             }
         }
 
@@ -683,6 +1048,7 @@ class MainActivity : Activity() {
         val i = sekmeler.indexOf(tab)
         if (i < 0) return
 
+        masaustuSekmeler.remove(tab)
         tab.web.stopLoading()
         webKapsayici.removeView(tab.web)
         tab.web.destroy()
@@ -727,6 +1093,7 @@ class MainActivity : Activity() {
         adres.setText(if (t.anaSayfada) "" else t.url)
         sayac.text = sekmeler.size.toString()
         medyaDugmesiniGuncelle()
+        yerImiDugmesiniGuncelle()
 
         val koyu = t.gizli || gece
 
@@ -1053,6 +1420,10 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (ayarPaneli.visibility == View.VISIBLE) {
             ayarPaneli.visibility = View.GONE
+        } else if (gecmisPaneli.visibility == View.VISIBLE) {
+            gecmisPaneli.visibility = View.GONE
+        } else if (yerImiPaneli.visibility == View.VISIBLE) {
+            yerImiPaneli.visibility = View.GONE
         } else if (indirmeListesi.visibility == View.VISIBLE) {
             indirmeListesi.visibility = View.GONE
         } else if (sekmeListesi.visibility == View.VISIBLE) {
