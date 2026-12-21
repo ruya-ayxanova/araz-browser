@@ -15,6 +15,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -117,6 +119,8 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var bekleyenIndirme: (() -> Unit)? = null
+
+    private val HATA_BASLIK = "Sayfa açılamadı"
 
     private val MASAUSTU_UA =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -314,6 +318,88 @@ class MainActivity : Activity() {
         gizlilikPaneli.visibility = View.GONE
         sekmeListesi.visibility = View.GONE
         indirmeListesi.visibility = View.GONE
+    }
+
+    // ---------- HATA SAYFASI VE ÇEVRİMDIŞI ----------
+
+    // true: internet var, false: yok, null: bilinmiyor (izin yoksa vb.)
+    private fun internetVar(): Boolean? {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val ag = cm.activeNetwork ?: return false
+            val yetenek = cm.getNetworkCapabilities(ag) ?: return false
+            return yetenek.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    private fun htmlKacis(s: String): String {
+        return s.replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+    }
+
+    private fun hataAciklama(kod: Int): Pair<String, String> {
+        if (internetVar() == false) {
+            return Pair(
+                "Çevrimdışısın",
+                "İnternet bağlantısı görünmüyor. Wi-Fi veya mobil veriyi açıp yeniden dene."
+            )
+        }
+        return when (kod) {
+            WebViewClient.ERROR_HOST_LOOKUP -> Pair(
+                "Site bulunamadı",
+                "Adres yanlış yazılmış olabilir veya internet bağlantın zayıf."
+            )
+            WebViewClient.ERROR_CONNECT -> Pair(
+                "Bağlantı kurulamadı",
+                "Siteye ulaşılamıyor. Site kapalı olabilir veya bağlantın kesilmiş olabilir."
+            )
+            WebViewClient.ERROR_TIMEOUT -> Pair(
+                "Bağlantı zaman aşımına uğradı",
+                "Site çok geç yanıt verdi. Biraz sonra yeniden dene."
+            )
+            WebViewClient.ERROR_IO -> Pair(
+                "Veri alınamadı",
+                "Bağlantı sırasında bir sorun oldu. Yeniden dene."
+            )
+            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> Pair(
+                "Güvenli bağlantı kurulamadı",
+                "Siteyle güvenli (HTTPS) bağlantı kurulamadı."
+            )
+            WebViewClient.ERROR_REDIRECT_LOOP -> Pair(
+                "Yönlendirme döngüsü",
+                "Site sürekli başka sayfaya yönlendiriyor. Çerezleri temizlemeyi dene."
+            )
+            WebViewClient.ERROR_TOO_MANY_REQUESTS -> Pair(
+                "Çok fazla istek",
+                "Bir süre bekleyip yeniden dene."
+            )
+            else -> Pair(HATA_BASLIK, "Sayfa yüklenirken bir sorun oldu (hata kodu: $kod).")
+        }
+    }
+
+    private fun hataSayfasi(url: String, baslik: String, aciklama: String): String {
+        val u = htmlKacis(url)
+        return """<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>$HATA_BASLIK</title>
+<style>
+body{margin:0;padding:48px 24px;font-family:sans-serif;background:#ffffff;color:#222222;text-align:center}
+.ikon{font-size:64px}
+h1{font-size:22px;margin:24px 0 8px}
+p{font-size:15px;line-height:1.5;color:#555555;margin:8px 0}
+.u{word-break:break-all;font-size:13px;color:#888888}
+.b{display:inline-block;margin-top:28px;padding:12px 28px;background:#1E88E5;color:#ffffff;border-radius:24px;text-decoration:none;font-size:16px}
+</style></head><body>
+<div class="ikon">📡</div>
+<h1>${htmlKacis(baslik)}</h1>
+<p>${htmlKacis(aciklama)}</p>
+<p class="u">$u</p>
+<a class="b" href="$u">Yeniden dene</a>
+</body></html>"""
     }
 
     // ---------- AYARLAR ----------
@@ -732,7 +818,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Yer imi kaldırıldı", Toast.LENGTH_SHORT).show()
         } else {
             val b = t.web.title ?: ""
-            depo.yerImiEkle(if (b.isNotEmpty()) b else t.url, t.url)
+            depo.yerImiEkle(if (b.isNotEmpty() && b != HATA_BASLIK) b else t.url, t.url)
             Toast.makeText(this, "Yer imi eklendi", Toast.LENGTH_SHORT).show()
         }
         yerImiDugmesiniGuncelle()
@@ -1214,18 +1300,33 @@ class MainActivity : Activity() {
                 error: WebResourceError
             ) {
                 if (!request.isForMainFrame) return
-                val host = request.url.host ?: return
+
+                val host = request.url.host ?: ""
+                val adresMetni = request.url.toString()
+
+                // HTTPS yükseltmesi başarısızsa önce HTTP'ye dönmeyi dene
                 if (request.url.scheme == "https" && httpYukseltilen.contains(host)) {
                     httpYukseltilen.remove(host)
                     httpKalsin.add(host)
-                    val eski = "http://" + request.url.toString().substring(8)
+                    val eski = "http://" + adresMetni.substring(8)
                     Toast.makeText(
                         this@MainActivity,
                         "Bu site HTTPS desteklemiyor, HTTP ile açılıyor",
                         Toast.LENGTH_LONG
                     ).show()
                     view.loadUrl(eski)
+                    return
                 }
+
+                depo.gecmistenSil(adresMetni)
+                val aciklama = hataAciklama(error.errorCode)
+                view.loadDataWithBaseURL(
+                    adresMetni,
+                    hataSayfasi(adresMetni, aciklama.first, aciklama.second),
+                    "text/html",
+                    "utf-8",
+                    adresMetni
+                )
             }
 
             override fun onReceivedSslError(
@@ -1234,11 +1335,27 @@ class MainActivity : Activity() {
                 error: SslError
             ) {
                 handler.cancel()
-                Toast.makeText(
-                    this@MainActivity,
-                    "Güvenli olmayan sertifika, bağlantı engellendi",
-                    Toast.LENGTH_LONG
-                ).show()
+                val adresMetni = error.url ?: ""
+                if (adresMetni.isEmpty()) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Güvenli olmayan sertifika, bağlantı engellendi",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                depo.gecmistenSil(adresMetni)
+                view.loadDataWithBaseURL(
+                    adresMetni,
+                    hataSayfasi(
+                        adresMetni,
+                        "Güvenli bağlantı kurulamadı",
+                        "Sitenin güvenlik sertifikası geçersiz olduğu için bağlantı engellendi."
+                    ),
+                    "text/html",
+                    "utf-8",
+                    adresMetni
+                )
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
@@ -1260,8 +1377,9 @@ class MainActivity : Activity() {
                     yerImiDugmesiniGuncelle()
                     guvenlikGostergesiniGuncelle()
                 }
-                if (!tab.gizli && url.startsWith("http")) {
-                    depo.gecmiseEkle(view.title ?: "", url)
+                val baslik = view.title ?: ""
+                if (!tab.gizli && url.startsWith("http") && baslik != HATA_BASLIK) {
+                    depo.gecmiseEkle(baslik, url)
                 }
                 sayfaBetikleri(tab)
                 handler.postDelayed({ sayfaBetikleri(tab) }, 3000)
@@ -1278,7 +1396,7 @@ class MainActivity : Activity() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!title.isNullOrEmpty()) {
                     tab.baslik = title
-                    if (!tab.gizli && tab.url.startsWith("http")) {
+                    if (!tab.gizli && tab.url.startsWith("http") && title != HATA_BASLIK) {
                         depo.gecmiseEkle(title, tab.url)
                     }
                 }
@@ -1645,6 +1763,10 @@ class MainActivity : Activity() {
         }
 
         url = httpsDuzelt(url)
+
+        if (internetVar() == false) {
+            Toast.makeText(this, "İnternet bağlantısı yok görünüyor", Toast.LENGTH_SHORT).show()
+        }
 
         val t = aktifSekme()
         t.anaSayfada = false
