@@ -16,6 +16,7 @@ import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -29,8 +30,10 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -76,9 +79,11 @@ class MainActivity : Activity() {
     private lateinit var ayarMasaustuSatir: TextView
     private lateinit var ayarYerImiSatir: TextView
     private lateinit var ayarGecmisSatir: TextView
+    private lateinit var ayarGizlilikSatir: TextView
     private lateinit var ayarBilgi: TextView
     private lateinit var btnAyar: TextView
     private lateinit var btnYer: TextView
+    private lateinit var btnGuvenlik: TextView
 
     private lateinit var depo: Depo
     private lateinit var gecmisPaneli: LinearLayout
@@ -86,8 +91,21 @@ class MainActivity : Activity() {
     private lateinit var yerImiPaneli: LinearLayout
     private lateinit var yerImiSatirlari: LinearLayout
 
+    private lateinit var gizlilikPaneli: LinearLayout
+    private lateinit var gizlilikSatirlari: LinearLayout
+    private lateinit var gizCerezSatir: TextView
+    private lateinit var gizHttpsSatir: TextView
+    private lateinit var gizCikisSatir: TextView
+    private lateinit var gizTemizleSatir: TextView
+
     private lateinit var varsayilanUA: String
     private val masaustuSekmeler = mutableSetOf<Tab>()
+
+    private var ucuncuCerezEngel = true
+    private var httpsYukselt = true
+    private var cikistaTemizle = false
+    private val httpYukseltilen = mutableSetOf<String>()
+    private val httpKalsin = mutableSetOf<String>()
 
     @Volatile
     private var reklamEngelle = true
@@ -190,11 +208,18 @@ class MainActivity : Activity() {
         ayarlar = getSharedPreferences("ayarlar", Context.MODE_PRIVATE)
         reklamEngelle = ayarlar.getBoolean("reklam", true)
         gece = ayarlar.getBoolean("gece", false)
+        ucuncuCerezEngel = ayarlar.getBoolean("ucuncuCerez", true)
+        httpsYukselt = ayarlar.getBoolean("httpsYukselt", true)
+        cikistaTemizle = ayarlar.getBoolean("cikistaTemizle", false)
+
+        CookieManager.getInstance().setAcceptCookie(true)
 
         medyaDugmesiniOlustur()
         ayarPaneliniOlustur()
+        guvenlikGostergesiniOlustur()
         gecmisPaneliniOlustur()
         yerImiPaneliniOlustur()
+        gizlilikPaneliniOlustur()
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -265,6 +290,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        if (isFinishing && cikistaTemizle) {
+            verileriTemizle(true, true, true)
+        }
         handler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(bitisAlici)
@@ -283,6 +311,7 @@ class MainActivity : Activity() {
         ayarPaneli.visibility = View.GONE
         gecmisPaneli.visibility = View.GONE
         yerImiPaneli.visibility = View.GONE
+        gizlilikPaneli.visibility = View.GONE
         sekmeListesi.visibility = View.GONE
         indirmeListesi.visibility = View.GONE
     }
@@ -359,6 +388,10 @@ class MainActivity : Activity() {
         ayarGecmisSatir.text = "🕘 Geçmiş"
         ayarGecmisSatir.setOnClickListener { gecmisPaneliniAc() }
 
+        ayarGizlilikSatir = ayarSatiri()
+        ayarGizlilikSatir.text = "🛡 Gizlilik ve güvenlik"
+        ayarGizlilikSatir.setOnClickListener { gizlilikPaneliniAc() }
+
         ayarBilgi = TextView(this)
         ayarBilgi.textSize = 14f
         ayarBilgi.setTextColor(0xFF555555.toInt())
@@ -382,6 +415,7 @@ class MainActivity : Activity() {
         ayarPaneli.addView(ayarMasaustuSatir)
         ayarPaneli.addView(ayarYerImiSatir)
         ayarPaneli.addView(ayarGecmisSatir)
+        ayarPaneli.addView(ayarGizlilikSatir)
         ayarPaneli.addView(ayarBilgi)
         ayarPaneli.addView(bosluk)
         ayarPaneli.addView(kapat)
@@ -478,6 +512,178 @@ class MainActivity : Activity() {
         }
 
         gorunumuGuncelle()
+    }
+
+    // ---------- GİZLİLİK VE GÜVENLİK ----------
+
+    private fun guvenlikGostergesiniOlustur() {
+        btnGuvenlik = TextView(this)
+        btnGuvenlik.textSize = 18f
+        btnGuvenlik.gravity = Gravity.CENTER
+        btnGuvenlik.visibility = View.GONE
+
+        val ustBar = adres.parent as LinearLayout
+        val lp = LinearLayout.LayoutParams(dp(36), dp(44))
+        ustBar.addView(btnGuvenlik, ustBar.indexOfChild(adres), lp)
+
+        btnGuvenlik.setOnClickListener {
+            val t = aktifSekme()
+            if (t.url.startsWith("https://")) {
+                Toast.makeText(this, "Bağlantı güvenli (HTTPS)", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Bağlantı güvenli değil (HTTP). Şifre veya kart bilgisi girme.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    private fun guvenlikGostergesiniGuncelle() {
+        if (sekmeler.isEmpty()) return
+        val t = aktifSekme()
+        if (t.anaSayfada || t.url.isEmpty()) {
+            btnGuvenlik.visibility = View.GONE
+            return
+        }
+        btnGuvenlik.visibility = View.VISIBLE
+        btnGuvenlik.text = if (t.url.startsWith("https://")) "🔒" else "⚠"
+    }
+
+    private fun gizlilikPaneliniOlustur() {
+        gizlilikSatirlari = LinearLayout(this)
+
+        gizCerezSatir = ayarSatiri()
+        gizCerezSatir.setOnClickListener { ucuncuCerezDegistir() }
+
+        gizHttpsSatir = ayarSatiri()
+        gizHttpsSatir.setOnClickListener { httpsDegistir() }
+
+        gizCikisSatir = ayarSatiri()
+        gizCikisSatir.setOnClickListener { cikistaTemizleDegistir() }
+
+        gizTemizleSatir = ayarSatiri()
+        gizTemizleSatir.text = "🧹 Tarama verilerini temizle…"
+        gizTemizleSatir.setOnClickListener { temizleDiyaloguGoster() }
+
+        gizlilikSatirlari.addView(gizCerezSatir)
+        gizlilikSatirlari.addView(gizHttpsSatir)
+        gizlilikSatirlari.addView(gizCikisSatir)
+        gizlilikSatirlari.addView(gizTemizleSatir)
+
+        gizlilikPaneli = panelOlustur(
+            "Gizlilik ve güvenlik",
+            gizlilikSatirlari,
+            null,
+            null,
+            { gizlilikPaneli.visibility = View.GONE }
+        )
+        gizlilikMetinleriniGuncelle()
+    }
+
+    private fun gizlilikMetinleriniGuncelle() {
+        gizCerezSatir.text =
+            "Üçüncü taraf çerezleri engelle: " + (if (ucuncuCerezEngel) "AÇIK ✓" else "KAPALI")
+        gizHttpsSatir.text =
+            "HTTP'yi HTTPS'e yükselt: " + (if (httpsYukselt) "AÇIK ✓" else "KAPALI")
+        gizCikisSatir.text =
+            "Çıkışta verileri temizle: " + (if (cikistaTemizle) "AÇIK ✓" else "KAPALI")
+    }
+
+    private fun gizlilikPaneliniAc() {
+        klavyeyiKapat()
+        panelleriKapat()
+        gizlilikMetinleriniGuncelle()
+        gizlilikPaneli.visibility = View.VISIBLE
+    }
+
+    private fun ucuncuCerezUygula(web: WebView) {
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, !ucuncuCerezEngel)
+    }
+
+    private fun ucuncuCerezDegistir() {
+        ucuncuCerezEngel = !ucuncuCerezEngel
+        ayarlar.edit().putBoolean("ucuncuCerez", ucuncuCerezEngel).apply()
+        for (s in sekmeler) ucuncuCerezUygula(s.web)
+        gizlilikMetinleriniGuncelle()
+        Toast.makeText(
+            this,
+            "Sayfayı yenile. Bazı sitelerde giriş sorun çıkarırsa bunu kapat.",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    private fun httpsDegistir() {
+        httpsYukselt = !httpsYukselt
+        ayarlar.edit().putBoolean("httpsYukselt", httpsYukselt).apply()
+        if (!httpsYukselt) {
+            httpYukseltilen.clear()
+        }
+        httpKalsin.clear()
+        gizlilikMetinleriniGuncelle()
+    }
+
+    private fun cikistaTemizleDegistir() {
+        cikistaTemizle = !cikistaTemizle
+        ayarlar.edit().putBoolean("cikistaTemizle", cikistaTemizle).apply()
+        gizlilikMetinleriniGuncelle()
+        if (cikistaTemizle) {
+            Toast.makeText(
+                this,
+                "Uygulamayı kapatınca (geri tuşuyla çıkınca) veriler silinir",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun temizleDiyaloguGoster() {
+        val secenekler = arrayOf("Geçmiş", "Çerezler ve site verileri", "Önbellek")
+        val secili = booleanArrayOf(true, true, true)
+
+        AlertDialog.Builder(this)
+            .setTitle("Neler temizlensin?")
+            .setMultiChoiceItems(secenekler, secili) { _, i, isaretli ->
+                secili[i] = isaretli
+            }
+            .setPositiveButton("Temizle") { _, _ ->
+                if (!secili[0] && !secili[1] && !secili[2]) {
+                    Toast.makeText(this, "Hiçbir şey seçilmedi", Toast.LENGTH_SHORT).show()
+                } else {
+                    verileriTemizle(secili[0], secili[1], secili[2])
+                    Toast.makeText(
+                        this,
+                        "Temizlendi. Açık sayfalardaki oturumlar kapanabilir.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun verileriTemizle(gecmis: Boolean, cerez: Boolean, onbellek: Boolean) {
+        if (gecmis) {
+            depo.gecmisiTemizle()
+        }
+        if (cerez) {
+            val cm = CookieManager.getInstance()
+            cm.removeAllCookies(null)
+            cm.flush()
+            WebStorage.getInstance().deleteAllData()
+        }
+        if (onbellek) {
+            for (s in sekmeler) s.web.clearCache(true)
+        }
+    }
+
+    // Adres http:// ise ve site daha önce HTTPS'te hata vermediyse https'e çevirir
+    private fun httpsDuzelt(url: String): String {
+        if (!httpsYukselt || !url.startsWith("http://")) return url
+        val host = Uri.parse(url).host ?: return url
+        if (httpKalsin.contains(host)) return url
+        httpYukseltilen.add(host)
+        return "https://" + url.substring(7)
     }
 
     // ---------- MASAÜSTÜ SİTESİ ----------
@@ -953,6 +1159,7 @@ class MainActivity : Activity() {
         }
 
         karanlikUygula(web)
+        ucuncuCerezUygula(web)
 
         val tab = Tab(web, gizli)
 
@@ -962,6 +1169,16 @@ class MainActivity : Activity() {
                 request: WebResourceRequest
             ): Boolean {
                 val sema = request.url.scheme ?: return true
+
+                if (sema == "http" && request.isForMainFrame) {
+                    val eski = request.url.toString()
+                    val yeni = httpsDuzelt(eski)
+                    if (yeni != eski) {
+                        view.loadUrl(yeni)
+                        return true
+                    }
+                }
+
                 return sema != "http" && sema != "https"
             }
 
@@ -991,6 +1208,39 @@ class MainActivity : Activity() {
                 return null
             }
 
+            override fun onReceivedError(
+                view: WebView,
+                request: WebResourceRequest,
+                error: WebResourceError
+            ) {
+                if (!request.isForMainFrame) return
+                val host = request.url.host ?: return
+                if (request.url.scheme == "https" && httpYukseltilen.contains(host)) {
+                    httpYukseltilen.remove(host)
+                    httpKalsin.add(host)
+                    val eski = "http://" + request.url.toString().substring(8)
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Bu site HTTPS desteklemiyor, HTTP ile açılıyor",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    view.loadUrl(eski)
+                }
+            }
+
+            override fun onReceivedSslError(
+                view: WebView,
+                handler: SslErrorHandler,
+                error: SslError
+            ) {
+                handler.cancel()
+                Toast.makeText(
+                    this@MainActivity,
+                    "Güvenli olmayan sertifika, bağlantı engellendi",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 tab.url = url
                 tab.medyalar.clear()
@@ -1000,6 +1250,7 @@ class MainActivity : Activity() {
                     ilerleme.visibility = View.VISIBLE
                     medyaDugmesiniGuncelle()
                     yerImiDugmesiniGuncelle()
+                    guvenlikGostergesiniGuncelle()
                 }
             }
 
@@ -1007,6 +1258,7 @@ class MainActivity : Activity() {
                 if (tab === aktifSekme()) {
                     ilerleme.visibility = View.GONE
                     yerImiDugmesiniGuncelle()
+                    guvenlikGostergesiniGuncelle()
                 }
                 if (!tab.gizli && url.startsWith("http")) {
                     depo.gecmiseEkle(view.title ?: "", url)
@@ -1094,6 +1346,7 @@ class MainActivity : Activity() {
         sayac.text = sekmeler.size.toString()
         medyaDugmesiniGuncelle()
         yerImiDugmesiniGuncelle()
+        guvenlikGostergesiniGuncelle()
 
         val koyu = t.gizli || gece
 
@@ -1383,13 +1636,15 @@ class MainActivity : Activity() {
         val metin = girdi.trim()
         if (metin.isEmpty()) return
 
-        val url = if (metin.startsWith("http://") || metin.startsWith("https://")) {
+        var url = if (metin.startsWith("http://") || metin.startsWith("https://")) {
             metin
         } else if (metin.contains(".") && !metin.contains(" ")) {
             "https://$metin"
         } else {
             "https://www.google.com/search?q=" + Uri.encode(metin)
         }
+
+        url = httpsDuzelt(url)
 
         val t = aktifSekme()
         t.anaSayfada = false
@@ -1420,6 +1675,8 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         if (ayarPaneli.visibility == View.VISIBLE) {
             ayarPaneli.visibility = View.GONE
+        } else if (gizlilikPaneli.visibility == View.VISIBLE) {
+            gizlilikPaneli.visibility = View.GONE
         } else if (gecmisPaneli.visibility == View.VISIBLE) {
             gecmisPaneli.visibility = View.GONE
         } else if (yerImiPaneli.visibility == View.VISIBLE) {
