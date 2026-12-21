@@ -15,6 +15,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaMetadataRetriever
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -45,6 +46,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -53,9 +55,12 @@ import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONTokener
 import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class MainActivity : Activity() {
@@ -99,6 +104,23 @@ class MainActivity : Activity() {
     private lateinit var gizHttpsSatir: TextView
     private lateinit var gizCikisSatir: TextView
     private lateinit var gizTemizleSatir: TextView
+
+    // Medya indirme paneli (alttan açılan)
+    private lateinit var medyaSheet: FrameLayout
+    private lateinit var sheetIcerik: LinearLayout
+    private lateinit var sheetKucuk: ImageView
+    private lateinit var sheetSure: TextView
+    private var sheetListe: List<MedyaBilgi> = emptyList()
+    private var sheetSecim = 0
+    private var sheetAd: String? = null
+    private var sheetTab: Tab? = null
+    private var sheetBitmap: Bitmap? = null
+    private var sheetSureMs: Long = -1L
+    private var sheetBoyutGorunum = HashMap<Int, TextView>()
+    private val boyutlar = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var sheetToken = 0
 
     private lateinit var varsayilanUA: String
     private val masaustuSekmeler = mutableSetOf<Tab>()
@@ -224,6 +246,7 @@ class MainActivity : Activity() {
         gecmisPaneliniOlustur()
         yerImiPaneliniOlustur()
         gizlilikPaneliniOlustur()
+        medyaSheetiOlustur()
 
         adres.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_GO) {
@@ -297,6 +320,7 @@ class MainActivity : Activity() {
         if (isFinishing && cikistaTemizle) {
             verileriTemizle(true, true, true)
         }
+        sheetToken++
         handler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(bitisAlici)
@@ -318,6 +342,7 @@ class MainActivity : Activity() {
         gizlilikPaneli.visibility = View.GONE
         sekmeListesi.visibility = View.GONE
         indirmeListesi.visibility = View.GONE
+        medyaSheetiKapat()
     }
 
     // ---------- HATA SAYFASI VE ÇEVRİMDIŞI ----------
@@ -1176,29 +1201,471 @@ p{font-size:15px;line-height:1.5;color:#555555;margin:8px 0}
                     .setPositiveButton("Tamam", null)
                     .show()
             } else {
-                val liste = t.medyalar.reversed()
-                val etiketler = Array(liste.size) { i ->
-                    val m = liste[i]
-                    val ad = URLUtil.guessFileName(m.url, null, mimeTahmin(m))
-                    val host = Uri.parse(m.url).host ?: ""
-                    (if (m.tur == "Müzik") "🎵 " else "🎬 ") + ad + "\n" + host
-                }
-                AlertDialog.Builder(this)
-                    .setTitle("İndirilebilir medya")
-                    .setItems(etiketler) { _, i ->
-                        val m = liste[i]
-                        indirmeSor(
-                            m.url,
-                            t.web.settings.userAgentString,
-                            null,
-                            mimeTahmin(m),
-                            t.url
-                        )
-                    }
-                    .setNegativeButton("Kapat", null)
-                    .show()
+                medyaSheetiAc(t)
             }
         }
+    }
+
+    // ---------- MEDYA İNDİRME PANELİ (VidMate tarzı) ----------
+
+    private fun medyaSheetiOlustur() {
+        medyaSheet = FrameLayout(this)
+        medyaSheet.setBackgroundColor(0x99000000.toInt())
+        medyaSheet.isClickable = true
+        medyaSheet.visibility = View.GONE
+        medyaSheet.setOnClickListener { medyaSheetiKapat() }
+
+        val kutu = LinearLayout(this)
+        kutu.orientation = LinearLayout.VERTICAL
+        kutu.isClickable = true
+        val kbg = GradientDrawable()
+        kbg.setColor(0xFF1C1C1E.toInt())
+        val r = dp(20).toFloat()
+        kbg.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        kutu.background = kbg
+        kutu.setPadding(dp(12), dp(10), dp(12), dp(12))
+
+        val tutamak = View(this)
+        val tbg = GradientDrawable()
+        tbg.setColor(0xFF555555.toInt())
+        tbg.cornerRadius = dp(2).toFloat()
+        tutamak.background = tbg
+        val tlp = LinearLayout.LayoutParams(dp(40), dp(4))
+        tlp.gravity = Gravity.CENTER_HORIZONTAL
+        tlp.bottomMargin = dp(10)
+        kutu.addView(tutamak, tlp)
+
+        val sv = ScrollView(this)
+        sheetIcerik = LinearLayout(this)
+        sheetIcerik.orientation = LinearLayout.VERTICAL
+        sv.addView(
+            sheetIcerik,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        kutu.addView(
+            sv,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.45).toInt()
+            )
+        )
+
+        val indir = TextView(this)
+        indir.text = "⬇  İNDİR"
+        indir.textSize = 18f
+        indir.setTypeface(null, Typeface.BOLD)
+        indir.setTextColor(0xFFFFFFFF.toInt())
+        indir.gravity = Gravity.CENTER
+        val ibg = GradientDrawable()
+        ibg.setColor(0xFFF53B3B.toInt())
+        ibg.cornerRadius = dp(26).toFloat()
+        indir.background = ibg
+        indir.setOnClickListener { sheetIndir() }
+        val ilp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
+        ilp.topMargin = dp(10)
+        kutu.addView(indir, ilp)
+
+        medyaSheet.addView(
+            kutu,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        )
+
+        val kap = webKapsayici.parent as FrameLayout
+        kap.addView(
+            medyaSheet,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+    }
+
+    private fun medyaSheetiAc(t: Tab) {
+        klavyeyiKapat()
+        sheetToken++
+        sheetTab = t
+        sheetListe = t.medyalar.reversed()
+        sheetSecim = 0
+        sheetAd = null
+        sheetBitmap = null
+        sheetSureMs = -1L
+        sheetiCiz()
+        medyaSheet.visibility = View.VISIBLE
+        boyutlariYukle(sheetToken)
+        if (sheetListe.isNotEmpty()) onizlemeYukle(sheetListe[0])
+    }
+
+    private fun medyaSheetiKapat() {
+        sheetToken++
+        medyaSheet.visibility = View.GONE
+    }
+
+    private fun varsayilanAd(m: MedyaBilgi): String {
+        return URLUtil.guessFileName(m.url, null, mimeTahmin(m))
+    }
+
+    private fun secenekEtiketi(m: MedyaBilgi): String {
+        val ad = varsayilanAd(m)
+        val uz = ad.substringAfterLast('.', "").uppercase()
+        val bicim = if (uz.isNotEmpty() && uz.length <= 5) uz else m.tur
+        return bicim + "  ·  " + ad
+    }
+
+    private fun boyutMetni(b: Long): String {
+        if (b <= 0L) return "Boyut bilinmiyor"
+        val gb = 1024.0 * 1024.0 * 1024.0
+        val mb = 1024.0 * 1024.0
+        return when {
+            b >= gb -> String.format(Locale.getDefault(), "%.2f GB", b / gb)
+            b >= mb -> String.format(Locale.getDefault(), "%.2f MB", b / mb)
+            else -> String.format(Locale.getDefault(), "%.0f KB", b / 1024.0)
+        }
+    }
+
+    private fun sureMetni(ms: Long): String {
+        val s = ms / 1000
+        val sa = s / 3600
+        val dk = (s % 3600) / 60
+        val sn = s % 60
+        return if (sa > 0) {
+            String.format(Locale.US, "%d:%02d:%02d", sa, dk, sn)
+        } else {
+            String.format(Locale.US, "%02d:%02d", dk, sn)
+        }
+    }
+
+    private fun bolumBasligi(metin: String): TextView {
+        val b = TextView(this)
+        b.text = metin
+        b.textSize = 17f
+        b.setTypeface(null, Typeface.BOLD)
+        b.setTextColor(0xFFFFFFFF.toInt())
+        b.setPadding(dp(4), dp(12), dp(4), dp(6))
+        return b
+    }
+
+    private fun sheetSecenek(i: Int, m: MedyaBilgi): LinearLayout {
+        val secili = i == sheetSecim
+
+        val satir = LinearLayout(this)
+        satir.orientation = LinearLayout.VERTICAL
+        satir.setPadding(dp(10), dp(8), dp(10), dp(8))
+        if (secili) {
+            val bg = GradientDrawable()
+            bg.setColor(0xFF2A2A2C.toInt())
+            bg.cornerRadius = dp(10).toFloat()
+            satir.background = bg
+        }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.bottomMargin = dp(4)
+        satir.layoutParams = lp
+
+        val ust = TextView(this)
+        ust.text = (if (secili) "◉  " else "○  ") + secenekEtiketi(m)
+        ust.textSize = 16f
+        ust.setTextColor(if (secili) 0xFFFF5252.toInt() else 0xFFFFFFFF.toInt())
+        ust.maxLines = 1
+        ust.ellipsize = TextUtils.TruncateAt.END
+
+        val alt = TextView(this)
+        val onceki = boyutlar[m.url]
+        alt.text = if (onceki == null) "Boyut hesaplanıyor…" else boyutMetni(onceki)
+        alt.textSize = 13f
+        alt.setTextColor(if (secili) 0xFFFF5252.toInt() else 0xFF9A9A9A.toInt())
+        alt.setPadding(dp(26), 0, 0, 0)
+        sheetBoyutGorunum[i] = alt
+
+        satir.addView(ust)
+        satir.addView(alt)
+
+        satir.setOnClickListener {
+            sheetSecim = i
+            sheetAd = null
+            sheetBitmap = null
+            sheetSureMs = -1L
+            sheetiCiz()
+            onizlemeYukle(sheetListe[i])
+        }
+        return satir
+    }
+
+    private fun sheetiCiz() {
+        sheetIcerik.removeAllViews()
+        sheetBoyutGorunum = HashMap()
+        if (sheetListe.isEmpty()) return
+
+        val m = sheetListe[sheetSecim]
+        val ad = sheetAd ?: varsayilanAd(m)
+
+        // Üst kart: önizleme + ad
+        val kart = LinearLayout(this)
+        kart.orientation = LinearLayout.HORIZONTAL
+        val kartBg = GradientDrawable()
+        kartBg.setColor(0xFF2A2A2C.toInt())
+        kartBg.cornerRadius = dp(12).toFloat()
+        kart.background = kartBg
+        kart.setPadding(dp(10), dp(10), dp(10), dp(10))
+        val klp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        klp.bottomMargin = dp(8)
+        kart.layoutParams = klp
+
+        val kucukKap = FrameLayout(this)
+        val kbg = GradientDrawable()
+        kbg.setColor(0xFF000000.toInt())
+        kbg.cornerRadius = dp(8).toFloat()
+        kucukKap.background = kbg
+        kucukKap.clipToOutline = true
+
+        sheetKucuk = ImageView(this)
+        sheetKucuk.scaleType = ImageView.ScaleType.CENTER_CROP
+        kucukKap.addView(
+            sheetKucuk,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        val simge = TextView(this)
+        simge.text = if (m.tur == "Müzik") "🎵" else "▶"
+        simge.textSize = 26f
+        simge.setTextColor(0xFFFFFFFF.toInt())
+        simge.gravity = Gravity.CENTER
+        kucukKap.addView(
+            simge,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        sheetSure = TextView(this)
+        sheetSure.textSize = 11f
+        sheetSure.setTextColor(0xFFFFFFFF.toInt())
+        sheetSure.setPadding(dp(4), dp(1), dp(4), dp(1))
+        sheetSure.setBackgroundColor(0x99000000.toInt())
+        sheetSure.visibility = View.GONE
+        val slp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END
+        )
+        slp.setMargins(0, 0, dp(4), dp(4))
+        kucukKap.addView(sheetSure, slp)
+
+        kart.addView(kucukKap, LinearLayout.LayoutParams(dp(120), dp(68)))
+
+        val sag = LinearLayout(this)
+        sag.orientation = LinearLayout.VERTICAL
+        val slp2 = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        slp2.marginStart = dp(12)
+        sag.layoutParams = slp2
+
+        val baslik = TextView(this)
+        baslik.text = ad
+        baslik.textSize = 16f
+        baslik.setTypeface(null, Typeface.BOLD)
+        baslik.setTextColor(0xFFFFFFFF.toInt())
+        baslik.maxLines = 2
+        baslik.ellipsize = TextUtils.TruncateAt.END
+
+        val host = TextView(this)
+        host.text = Uri.parse(m.url).host ?: ""
+        host.textSize = 12f
+        host.setTextColor(0xFF9A9A9A.toInt())
+        host.maxLines = 1
+        host.ellipsize = TextUtils.TruncateAt.END
+
+        val yenidenAd = TextView(this)
+        yenidenAd.text = "Tekrar isimlendir"
+        yenidenAd.textSize = 15f
+        yenidenAd.setTextColor(0xFF2196F3.toInt())
+        yenidenAd.gravity = Gravity.END
+        yenidenAd.setPadding(0, dp(10), 0, dp(4))
+        yenidenAd.setOnClickListener { yenidenAdlandir() }
+
+        sag.addView(baslik)
+        sag.addView(host)
+        sag.addView(yenidenAd)
+        kart.addView(sag)
+
+        sheetIcerik.addView(kart)
+
+        // Şarkı ve video bölümleri
+        val sarkilar = sheetListe.indices.filter { sheetListe[it].tur == "Müzik" }
+        val videolar = sheetListe.indices.filter { sheetListe[it].tur != "Müzik" }
+
+        if (sarkilar.isNotEmpty()) {
+            sheetIcerik.addView(bolumBasligi("🎵  Şarkı"))
+            for (i in sarkilar) sheetIcerik.addView(sheetSecenek(i, sheetListe[i]))
+        }
+        if (videolar.isNotEmpty()) {
+            sheetIcerik.addView(bolumBasligi("🎬  Videolar"))
+            for (i in videolar) sheetIcerik.addView(sheetSecenek(i, sheetListe[i]))
+        }
+
+        onizlemeyiUygula()
+    }
+
+    private fun onizlemeyiUygula() {
+        if (!::sheetKucuk.isInitialized) return
+        val b = sheetBitmap
+        if (b != null) sheetKucuk.setImageBitmap(b)
+        if (sheetSureMs > 0L) {
+            sheetSure.text = sureMetni(sheetSureMs)
+            sheetSure.visibility = View.VISIBLE
+        } else {
+            sheetSure.visibility = View.GONE
+        }
+    }
+
+    private fun yenidenAdlandir() {
+        if (sheetListe.isEmpty()) return
+        val m = sheetListe[sheetSecim]
+        val orijinal = varsayilanAd(m)
+
+        val giris = EditText(this)
+        giris.setText(sheetAd ?: orijinal)
+        giris.setSelection(giris.text.length)
+
+        AlertDialog.Builder(this)
+            .setTitle("Dosya adı")
+            .setView(giris)
+            .setPositiveButton("Tamam") { _, _ ->
+                var yeni = giris.text.toString().trim()
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                if (yeni.isNotEmpty()) {
+                    val uz = orijinal.substringAfterLast('.', "")
+                    if (!yeni.contains('.') && uz.isNotEmpty()) {
+                        yeni = "$yeni.$uz"
+                    }
+                    sheetAd = yeni
+                    sheetiCiz()
+                }
+            }
+            .setNegativeButton("İptal", null)
+            .show()
+    }
+
+    private fun sheetIndir() {
+        val t = sheetTab ?: return
+        if (sheetListe.isEmpty()) return
+        val m = sheetListe[sheetSecim]
+        val ad = sheetAd ?: varsayilanAd(m)
+        val ua = t.web.settings.userAgentString
+        val referer = t.url
+        medyaSheetiKapat()
+        indirmeyiBaslat(m.url, ua, mimeTahmin(m), referer, ad)
+    }
+
+    // Dosya boyutunu sunucudan sorar (HEAD, olmazsa Range ile)
+    private fun boyutBul(url: String, ua: String, ref: String): Long {
+        try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.requestMethod = "HEAD"
+            c.connectTimeout = 8000
+            c.readTimeout = 8000
+            c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", ua)
+            if (ref.isNotEmpty()) c.setRequestProperty("Referer", ref)
+            val uzunluk = c.contentLengthLong
+            c.disconnect()
+            if (uzunluk > 0L) return uzunluk
+        } catch (e: Exception) {
+        }
+
+        try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.requestMethod = "GET"
+            c.connectTimeout = 8000
+            c.readTimeout = 8000
+            c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", ua)
+            c.setRequestProperty("Range", "bytes=0-0")
+            if (ref.isNotEmpty()) c.setRequestProperty("Referer", ref)
+            val aralik = c.getHeaderField("Content-Range")
+            c.disconnect()
+            if (aralik != null && aralik.contains("/")) {
+                val toplam = aralik.substringAfterLast('/').trim().toLongOrNull()
+                if (toplam != null && toplam > 0L) return toplam
+            }
+        } catch (e: Exception) {
+        }
+
+        return -1L
+    }
+
+    private fun boyutlariYukle(token: Int) {
+        val liste = sheetListe
+        val ua = sheetTab?.web?.settings?.userAgentString ?: varsayilanUA
+        val ref = sheetTab?.url ?: ""
+
+        Thread {
+            val adet = minOf(liste.size, 12)
+            for (i in 0 until adet) {
+                if (token != sheetToken) break
+                val url = liste[i].url
+                val b: Long = boyutlar[url] ?: boyutBul(url, ua, ref).also { boyutlar[url] = it }
+                runOnUiThread {
+                    if (token == sheetToken) {
+                        sheetBoyutGorunum[i]?.text = boyutMetni(b)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    // Videodan bir kare ve süre almaya çalışır (olmazsa sessizce geçer)
+    private fun onizlemeYukle(m: MedyaBilgi) {
+        val secimNo = sheetSecim
+        val token = sheetToken
+        val ua = sheetTab?.web?.settings?.userAgentString ?: varsayilanUA
+        val ref = sheetTab?.url ?: ""
+
+        Thread {
+            val r = MediaMetadataRetriever()
+            try {
+                val h = HashMap<String, String>()
+                h["User-Agent"] = ua
+                if (ref.isNotEmpty()) h["Referer"] = ref
+                r.setDataSource(m.url, h)
+
+                val sure = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: -1L
+                var kare: Bitmap? = null
+                if (m.tur != "Müzik") {
+                    kare = r.getFrameAtTime(1000000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }
+                val sonKare = kare
+
+                runOnUiThread {
+                    if (token == sheetToken && secimNo == sheetSecim) {
+                        sheetSureMs = sure
+                        sheetBitmap = sonKare
+                        onizlemeyiUygula()
+                    }
+                }
+            } catch (e: Exception) {
+            } finally {
+                try {
+                    r.release()
+                } catch (e: Exception) {
+                }
+            }
+        }.start()
     }
 
     // ---------- REKLAM ENGELLEME ----------
@@ -1795,7 +2262,9 @@ p{font-size:15px;line-height:1.5;color:#555555;margin:8px 0}
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (ayarPaneli.visibility == View.VISIBLE) {
+        if (medyaSheet.visibility == View.VISIBLE) {
+            medyaSheetiKapat()
+        } else if (ayarPaneli.visibility == View.VISIBLE) {
             ayarPaneli.visibility = View.GONE
         } else if (gizlilikPaneli.visibility == View.VISIBLE) {
             gizlilikPaneli.visibility = View.GONE
